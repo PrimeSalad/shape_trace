@@ -1,4 +1,6 @@
-// tracing_game_screen_with_menu.dart
+// tracing_game_screen_shapes.dart
+// Modified from original tracing game to trace real shapes (outline) instead of letters
+
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
@@ -30,7 +32,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
   final GlobalKey _paintKey = GlobalKey();
 
   final List<Offset> tracedPoints = [];
-  final List<String> words = [
+  final List<String> shapes = [
     "Square",
     "Triangle",
     "Circle",
@@ -40,15 +42,13 @@ class _TracingGameScreenState extends State<TracingGameScreen>
     "Star",
     "Heart",
   ];
-  late String currentWord;
-  late List<String> _letters;
-  int _currentLetterIndex = 0;
+  late String currentShape;
 
   final List<Offset> _guideDots = [];
   final Set<int> _coveredDotIndices = {};
 
   int score = 0;
-  int completedAnimals = 0;
+  int completedShapes = 0;
   bool showWinPopup = false;
 
   // Menu / How-to state
@@ -60,9 +60,9 @@ class _TracingGameScreenState extends State<TracingGameScreen>
   // Settings
   final double _pointMinDistance = 3.0;
   final double _coverageThreshold = 0.78;
-  final int _sampleStep = 6;
+  final double _sampleDistance = 8.0; // sample along path every N pixels
   final int _dotRadius = 4;
-  final double _dotHitRadius = 12.0;
+  final double _dotHitRadius = 14.0; // how close finger must be to a guide dot
 
   bool _isComputingDots = false;
 
@@ -72,7 +72,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
   final Duration _sustainedCoverageRequired = const Duration(milliseconds: 600);
 
   // Guard to prevent double completion
-  bool _letterCompleted = false;
+  bool _shapeCompleted = false;
 
   @override
   void initState() {
@@ -90,7 +90,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
       curve: Curves.elasticOut,
     );
 
-    _nextWord();
+    _nextShape();
   }
 
   void _openMenu() {
@@ -104,16 +104,14 @@ class _TracingGameScreenState extends State<TracingGameScreen>
     });
   }
 
-  void _nextWord() {
+  void _nextShape() {
     setState(() {
       tracedPoints.clear();
       _guideDots.clear();
       _coveredDotIndices.clear();
-      currentWord = (words..shuffle()).first;
-      _letters = currentWord.split('');
-      _currentLetterIndex = 0;
+      currentShape = (shapes..shuffle()).first;
       showWinPopup = false;
-      _letterCompleted = false;
+      _shapeCompleted = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _computeGuideDots());
   }
@@ -125,46 +123,27 @@ class _TracingGameScreenState extends State<TracingGameScreen>
     } catch (_) {}
   }
 
-  void _onCompleteLetter() {
-    if (_letterCompleted) return; // guard against double
-    _letterCompleted = true;
+  void _onCompleteShape() {
+    if (_shapeCompleted) return; // guard against double
+    _shapeCompleted = true;
 
-    // cancel sustained timer immediately
     _sustainedCoverageTimer?.cancel();
     _sustainedCoverageTimer = null;
 
     _confettiController.play();
-    _playSound('letter_complete');
-    setState(() => score += 5);
+    _playSound('shape_complete');
+    setState(() => score += 10);
 
-    Future.delayed(const Duration(milliseconds: 600), () {
+    Future.delayed(const Duration(milliseconds: 700), () {
       if (!mounted) return;
+      setState(() {
+        completedShapes++;
+      });
 
-      // If there was a race and letter was already advanced, ensure we don't double-advance
-      if (_currentLetterIndex < _letters.length - 1) {
-        setState(() {
-          _currentLetterIndex++;
-          tracedPoints.clear();
-          _guideDots.clear();
-          _coveredDotIndices.clear();
-          _letterCompleted = false;
-        });
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => _computeGuideDots(),
-        );
+      if (completedShapes >= 3) {
+        setState(() => showWinPopup = true);
       } else {
-        // completed one animal
-        setState(() {
-          score += 5;
-          completedAnimals++;
-        });
-
-        if (completedAnimals >= 3) {
-          setState(() => showWinPopup = true);
-        } else {
-          // Prepare next word (resets _letterCompleted there)
-          _nextWord();
-        }
+        _nextShape();
       }
     });
   }
@@ -180,6 +159,86 @@ class _TracingGameScreenState extends State<TracingGameScreen>
   }
 
   double _distance(Offset a, Offset b) => (a - b).distance;
+
+  /// Build a path for the named shape centered in the provided rect (0..size)
+  Path _buildShapePath(String shapeName, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final Path path = Path();
+    switch (shapeName) {
+      case 'Square':
+        final side = min(w, h) * 0.7;
+        final dx = (w - side) / 2.0;
+        final dy = (h - side) / 2.0;
+        path.addRect(Rect.fromLTWH(dx, dy, side, side));
+        break;
+      case 'Rectangle':
+        final rw = w * 0.85;
+        final rh = h * 0.6;
+        path.addRect(Rect.fromLTWH((w - rw) / 2, (h - rh) / 2, rw, rh));
+        break;
+      case 'Circle':
+        final r = min(w, h) * 0.35;
+        path.addOval(Rect.fromCircle(center: Offset(w / 2, h / 2), radius: r));
+        break;
+      case 'Oval':
+        path.addOval(Rect.fromCenter(
+            center: Offset(w / 2, h / 2), width: w * 0.8, height: h * 0.55));
+        break;
+      case 'Triangle':
+        path.moveTo(w / 2, h * 0.15);
+        path.lineTo(w * 0.85, h * 0.82);
+        path.lineTo(w * 0.15, h * 0.82);
+        path.close();
+        break;
+      case 'Diamond':
+        path.moveTo(w / 2, h * 0.12);
+        path.lineTo(w * 0.88, h / 2);
+        path.lineTo(w / 2, h * 0.88);
+        path.lineTo(w * 0.12, h / 2);
+        path.close();
+        break;
+      case 'Star':
+        // 5-point star
+        final cx = w / 2;
+        final cy = h / 2;
+        final outer = min(w, h) * 0.36;
+        final inner = outer * 0.45;
+        for (int i = 0; i < 5; i++) {
+          final a = -pi / 2 + i * 2 * pi / 5;
+          final ax = cx + outer * cos(a);
+          final ay = cy + outer * sin(a);
+          final a2 = a + pi / 5;
+          final bx = cx + inner * cos(a2);
+          final by = cy + inner * sin(a2);
+          if (i == 0) {
+            path.moveTo(ax, ay);
+          } else {
+            path.lineTo(ax, ay);
+          }
+          path.lineTo(bx, by);
+        }
+        path.close();
+        break;
+      case 'Heart':
+        // approximate heart with bezier curves
+        final cx = w / 2;
+        final cy = h / 2.3;
+        final scale = min(w, h) * 0.24;
+        path.moveTo(cx, cy + scale * 1.2);
+        path.cubicTo(cx + scale * 2.2, cy - scale * 0.2, cx + scale * 1.6,
+            cy - scale * 1.4, cx, cy - scale * 0.2);
+        path.cubicTo(cx - scale * 1.6, cy - scale * 1.4, cx - scale * 2.2,
+            cy - scale * 0.2, cx, cy + scale * 1.2);
+        path.close();
+        break;
+      default:
+        final r = min(w, h) * 0.35;
+        path.addOval(Rect.fromCircle(center: Offset(w / 2, h / 2), radius: r));
+        break;
+    }
+    return path;
+  }
 
   Future<void> _computeGuideDots() async {
     if (_isComputingDots) return;
@@ -197,89 +256,21 @@ class _TracingGameScreenState extends State<TracingGameScreen>
       return;
     }
 
-    final String letter = _letters[_currentLetterIndex];
-    final double fontSize = min(size.height * 0.72, 160);
-    final textStyle = GoogleFonts.poppins(
-      fontSize: fontSize,
-      color: Colors.white,
-      fontWeight: FontWeight.w700,
-    );
+    final Path path = _buildShapePath(currentShape, size);
 
-    final tpSolid = TextPainter(
-      text: TextSpan(text: letter, style: textStyle),
-      textAlign: TextAlign.center,
-      textDirection: TextDirection.ltr,
-    );
-    tpSolid.layout(maxWidth: size.width);
-
-    final dx = (size.width - tpSolid.width) / 2.0;
-    final dy = (size.height - tpSolid.height) / 2.0;
-
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(
-      recorder,
-      Rect.fromLTWH(0, 0, size.width, size.height),
-    );
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      Paint()
-        ..color = Colors.transparent
-        ..style = PaintingStyle.fill,
-    );
-
-    canvas.save();
-    canvas.translate(dx, dy);
-    tpSolid.paint(canvas, Offset.zero);
-    canvas.restore();
-
-    final picture = recorder.endRecording();
-    final ui.Image img = await picture.toImage(
-      size.width.ceil(),
-      size.height.ceil(),
-    );
-    final ByteData? bd = await img.toByteData(
-      format: ui.ImageByteFormat.rawRgba,
-    );
-    if (bd == null) {
-      _isComputingDots = false;
-      return;
-    }
-
-    final Uint8List bytes = bd.buffer.asUint8List();
-    const int alphaThreshold = 60;
-    final int width = img.width;
-    final int height = img.height;
-
+    // use PathMetrics to sample points along the path
     final List<Offset> sampledDots = [];
-    for (int y = 0; y < height; y += _sampleStep) {
-      for (int x = 0; x < width; x += _sampleStep) {
-        final int idx = (y * width + x) * 4;
-        if (idx + 3 >= bytes.length) continue;
-        final int a = bytes[idx + 3];
-        if (a > alphaThreshold) {
-          sampledDots.add(Offset(x.toDouble(), y.toDouble()));
-        }
+    for (final metric in path.computeMetrics()) {
+      final length = metric.length;
+      if (length <= 0) continue;
+      for (double d = 0; d < length; d += _sampleDistance) {
+        final tangent = metric.getTangentForOffset(d);
+        if (tangent == null) continue;
+        sampledDots.add(tangent.position);
       }
-    }
-
-    // If sampling produced very few dots (e.g., very small letter), reduce step to get more
-    if (sampledDots.length < 10 && _sampleStep > 1) {
-      // Attempt a denser sample once
-      final List<Offset> dense = [];
-      for (int y = 0; y < height; y += max(1, (_sampleStep ~/ 2))) {
-        for (int x = 0; x < width; x += max(1, (_sampleStep ~/ 2))) {
-          final int idx = (y * width + x) * 4;
-          if (idx + 3 >= bytes.length) continue;
-          final int a = bytes[idx + 3];
-          if (a > alphaThreshold) {
-            dense.add(Offset(x.toDouble(), y.toDouble()));
-          }
-        }
-      }
-      if (dense.isNotEmpty) {
-        sampledDots.clear();
-        sampledDots.addAll(dense);
-      }
+      // ensure last point included
+      final lastT = metric.getTangentForOffset(length - 0.1);
+      if (lastT != null) sampledDots.add(lastT.position);
     }
 
     if (!mounted) {
@@ -292,13 +283,13 @@ class _TracingGameScreenState extends State<TracingGameScreen>
         ..clear()
         ..addAll(sampledDots);
       _coveredDotIndices.clear();
-      _letterCompleted = false; // ready to track this letter
+      _shapeCompleted = false; // ready to track this shape
     });
 
     _isComputingDots = false;
   }
 
-  bool _isInsideLetter(Offset point) {
+  bool _isNearGuide(Offset point) {
     if (_guideDots.isEmpty) return false;
     for (final dot in _guideDots) {
       if (_distance(dot, point) <= _dotHitRadius * 1.05) return true;
@@ -325,15 +316,12 @@ class _TracingGameScreenState extends State<TracingGameScreen>
     if (coverage >= _coverageThreshold) {
       if (_sustainedCoverageTimer == null ||
           !_sustainedCoverageTimer!.isActive) {
-        // Start a sustained timer; only triggers completion if still sustained after duration
         _sustainedCoverageTimer = Timer(_sustainedCoverageRequired, () {
-          // Double-check coverage at trigger time (in case it changed)
           final currentCoverage = _coveredDotIndices.length /
               (_guideDots.isEmpty ? 1 : _guideDots.length);
-          if (currentCoverage >= _coverageThreshold && !_letterCompleted) {
-            _onCompleteLetter();
+          if (currentCoverage >= _coverageThreshold && !_shapeCompleted) {
+            _onCompleteShape();
           } else {
-            // Not sustained long enough; don't complete
             _sustainedCoverageTimer?.cancel();
             _sustainedCoverageTimer = null;
           }
@@ -407,18 +395,10 @@ class _TracingGameScreenState extends State<TracingGameScreen>
 
   @override
   Widget build(BuildContext context) {
-    final String currentLetter = _letters.isNotEmpty
-        ? _letters[_currentLetterIndex]
-        : (currentWord.isNotEmpty ? currentWord[0] : '?');
-
-    final double wordProgress = _letters.isEmpty
+    final double shapeProgress = _guideDots.isEmpty
         ? 0.0
-        : (_currentLetterIndex +
-                (_guideDots.isEmpty
-                    ? 0.0
-                    : (_coveredDotIndices.length /
-                        (_guideDots.isEmpty ? 1 : _guideDots.length)))) /
-            _letters.length;
+        : (_coveredDotIndices.length /
+            (_guideDots.isEmpty ? 1 : _guideDots.length));
 
     return Scaffold(
       body: Stack(
@@ -491,7 +471,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  "Use your finger to trace the letter.\nDo not go outside the line!",
+                  "Use your finger to trace the SHAPE outline.\nTry to follow the line closely!",
                   textAlign: TextAlign.center,
                   style: GoogleFonts.dynaPuff(
                     color: Colors.white,
@@ -512,7 +492,6 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                             );
                             if (local == null) return;
 
-                            // If guide dots are not yet ready, compute them and allow starting the stroke
                             if (_guideDots.isEmpty) {
                               WidgetsBinding.instance.addPostFrameCallback(
                                 (_) => _computeGuideDots(),
@@ -523,7 +502,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                               return;
                             }
 
-                            if (!_isInsideLetter(local)) return;
+                            if (!_isNearGuide(local)) return;
                             setState(() => tracedPoints.add(local));
                             _updateCoverageFromPoints(scheduleDebounce: false);
                           },
@@ -533,7 +512,6 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                             );
                             if (local == null) return;
 
-                            // If guide dots are not ready, keep collecting points (user likely started early)
                             if (_guideDots.isEmpty) {
                               if (tracedPoints.isEmpty ||
                                   _distance(tracedPoints.last, local) >
@@ -545,7 +523,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                               return;
                             }
 
-                            if (!_isInsideLetter(local)) return;
+                            if (!_isNearGuide(local)) return;
                             if (tracedPoints.isEmpty ||
                                 _distance(tracedPoints.last, local) >
                                     _pointMinDistance) {
@@ -570,8 +548,8 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                               width: 300,
                               height: 220,
                               child: CustomPaint(
-                                painter: _GuideAndTracePainter(
-                                  letter: currentLetter,
+                                painter: _ShapeGuideAndTracePainter(
+                                  shapeName: currentShape,
                                   guideDots: _guideDots,
                                   coveredDotIndices: _coveredDotIndices,
                                   tracedPoints: tracedPoints,
@@ -590,7 +568,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                   child: Column(
                     children: [
                       Text(
-                        currentWord,
+                        currentShape,
                         style: GoogleFonts.poppins(
                           color: Colors.white70,
                           fontSize: 22,
@@ -599,7 +577,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        "Trace the letter: \"$currentLetter\" (${_currentLetterIndex + 1}/${_letters.length})",
+                        "Trace the outline",
                         style: GoogleFonts.poppins(
                           color: Colors.white,
                           fontSize: 20,
@@ -610,7 +588,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                       SizedBox(
                         width: 220,
                         child: LinearProgressIndicator(
-                          value: wordProgress.clamp(0.0, 1.0),
+                          value: shapeProgress.clamp(0.0, 1.0),
                           backgroundColor: Colors.white24,
                           color: Colors.greenAccent,
                           minHeight: 8,
@@ -618,7 +596,7 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        "Completed shapes: $completedAnimals / 3",
+                        "Completed shapes: $completedShapes / 3",
                         style: GoogleFonts.poppins(
                           color: Colors.white70,
                           fontSize: 14,
@@ -675,10 +653,10 @@ class _TracingGameScreenState extends State<TracingGameScreen>
                             onTap: () {
                               setState(() {
                                 score = 0;
-                                completedAnimals = 0;
+                                completedShapes = 0;
                                 tracedPoints.clear();
                                 showWinPopup = false;
-                                _nextWord();
+                                _nextShape();
                               });
                             },
                             child: Image.asset(
@@ -727,41 +705,110 @@ class _TracingGameScreenState extends State<TracingGameScreen>
   }
 }
 
-class _GuideAndTracePainter extends CustomPainter {
-  final String letter;
+class _ShapeGuideAndTracePainter extends CustomPainter {
+  final String shapeName;
   final List<Offset> guideDots;
   final Set<int> coveredDotIndices;
   final List<Offset> tracedPoints;
   final int dotRadius;
 
-  _GuideAndTracePainter({
-    required this.letter,
+  _ShapeGuideAndTracePainter({
+    required this.shapeName,
     required this.guideDots,
     required this.coveredDotIndices,
     required this.tracedPoints,
     required this.dotRadius,
   });
 
+  Path _buildShapePathForPaint(Size size) {
+    final w = size.width;
+    final h = size.height;
+    final Path path = Path();
+    switch (shapeName) {
+      case 'Square':
+        final side = min(w, h) * 0.7;
+        final dx = (w - side) / 2.0;
+        final dy = (h - side) / 2.0;
+        path.addRect(Rect.fromLTWH(dx, dy, side, side));
+        break;
+      case 'Rectangle':
+        final rw = w * 0.85;
+        final rh = h * 0.6;
+        path.addRect(Rect.fromLTWH((w - rw) / 2, (h - rh) / 2, rw, rh));
+        break;
+      case 'Circle':
+        final r = min(w, h) * 0.35;
+        path.addOval(Rect.fromCircle(center: Offset(w / 2, h / 2), radius: r));
+        break;
+      case 'Oval':
+        path.addOval(Rect.fromCenter(
+            center: Offset(w / 2, h / 2), width: w * 0.8, height: h * 0.55));
+        break;
+      case 'Triangle':
+        path.moveTo(w / 2, h * 0.15);
+        path.lineTo(w * 0.85, h * 0.82);
+        path.lineTo(w * 0.15, h * 0.82);
+        path.close();
+        break;
+      case 'Diamond':
+        path.moveTo(w / 2, h * 0.12);
+        path.lineTo(w * 0.88, h / 2);
+        path.lineTo(w / 2, h * 0.88);
+        path.lineTo(w * 0.12, h / 2);
+        path.close();
+        break;
+      case 'Star':
+        final cx = w / 2;
+        final cy = h / 2;
+        final outer = min(w, h) * 0.36;
+        final inner = outer * 0.45;
+        for (int i = 0; i < 5; i++) {
+          final a = -pi / 2 + i * 2 * pi / 5;
+          final ax = cx + outer * cos(a);
+          final ay = cy + outer * sin(a);
+          final a2 = a + pi / 5;
+          final bx = cx + inner * cos(a2);
+          final by = cy + inner * sin(a2);
+          if (i == 0) {
+            path.moveTo(ax, ay);
+          } else {
+            path.lineTo(ax, ay);
+          }
+          path.lineTo(bx, by);
+        }
+        path.close();
+        break;
+      case 'Heart':
+        final cx = w / 2;
+        final cy = h / 2.3;
+        final scale = min(w, h) * 0.24;
+        path.moveTo(cx, cy + scale * 1.2);
+        path.cubicTo(cx + scale * 2.2, cy - scale * 0.2, cx + scale * 1.6,
+            cy - scale * 1.4, cx, cy - scale * 0.2);
+        path.cubicTo(cx - scale * 1.6, cy - scale * 1.4, cx - scale * 2.2,
+            cy - scale * 0.2, cx, cy + scale * 1.2);
+        path.close();
+        break;
+      default:
+        final r = min(w, h) * 0.35;
+        path.addOval(Rect.fromCircle(center: Offset(w / 2, h / 2), radius: r));
+        break;
+    }
+    return path;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    // faint background letter
-    final textStyle = GoogleFonts.poppins(
-      fontSize: min(size.height * 0.72, 160),
-      color: Colors.white.withOpacity(0.08),
-      fontWeight: FontWeight.w700,
-    );
-    final tp = TextPainter(
-      text: TextSpan(text: letter, style: textStyle),
-      textAlign: TextAlign.center,
-      textDirection: TextDirection.ltr,
-    );
-    tp.layout(maxWidth: size.width);
-    final dx = (size.width - tp.width) / 2.0;
-    final dy = (size.height - tp.height) / 2.0;
-    canvas.save();
-    canvas.translate(dx, dy);
-    tp.paint(canvas, Offset.zero);
-    canvas.restore();
+    // faint outline of the target shape
+    final outlinePaint = Paint()
+      ..color = Colors.white.withOpacity(0.08)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final shapePath = _buildShapePathForPaint(size);
+    canvas.drawPath(shapePath, outlinePaint);
 
     // dots
     final paintUncovered = Paint()..color = Colors.white.withOpacity(0.25);
@@ -800,8 +847,9 @@ class _GuideAndTracePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GuideAndTracePainter oldDelegate) =>
+  bool shouldRepaint(covariant _ShapeGuideAndTracePainter oldDelegate) =>
       oldDelegate.guideDots != guideDots ||
       oldDelegate.coveredDotIndices != coveredDotIndices ||
-      oldDelegate.tracedPoints != tracedPoints;
+      oldDelegate.tracedPoints != tracedPoints ||
+      oldDelegate.shapeName != shapeName;
 }
